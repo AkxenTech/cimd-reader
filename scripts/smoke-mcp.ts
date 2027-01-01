@@ -77,7 +77,7 @@ async function main() {
     { "mcp-protocol-version": "2025-11-25" }
   );
   const names = toolNames(legacyTools.payload);
-  assert.deepEqual(names, ["cimd_server_info", "cimd_clients_list", "cimd_sessions_list"]);
+  assert.deepEqual(names, ["cimd_server_info", "cimd_clients_list", "cimd_sessions_list", "cimd_stepup_probe"]);
   assert.equal(names.every((name) => safeToolNamePattern.test(name)), true);
 
   const legacyToolCall = await invoke(

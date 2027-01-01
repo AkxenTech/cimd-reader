@@ -1,5 +1,7 @@
 import type { NextRequest } from "next/server";
 
+import { KNOWN_SCOPES } from "@/lib/oauth/scopes";
+
 export function getBaseUrl(request: NextRequest | Request) {
   const configured = process.env.NEXT_PUBLIC_BASE_URL;
   if (configured) return configured.replace(/\/$/, "");
@@ -22,7 +24,9 @@ export function authorizationServerMetadata(baseUrl: string) {
     grant_types_supported: ["authorization_code", "refresh_token"],
     code_challenge_methods_supported: ["S256"],
     token_endpoint_auth_methods_supported: ["none"],
-    scopes_supported: ["cimd:read"],
+    // The authorization server can issue every scope; the protected resource
+    // advertises only the baseline (see protectedResourceMetadata).
+    scopes_supported: [...KNOWN_SCOPES],
     protected_resources: [`${baseUrl}/mcp`],
     authorization_response_iss_parameter_supported: false,
     client_id_metadata_document_supported: true

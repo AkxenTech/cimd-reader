@@ -93,7 +93,10 @@ export const diagnosticConnections = sqliteTable("diagnostic_connections", {
   tokenHash: text("token_hash").primaryKey(),
   identityId: text("identity_id"),
   sessionId: text("session_id").notNull(),
-  expiresAt: text("expires_at").notNull()
+  expiresAt: text("expires_at").notNull(),
+  requestedScope: text("requested_scope"),
+  grantedScope: text("granted_scope"),
+  issuedAt: text("issued_at")
 });
 
 export const diagnosticAuthorizationCodes = sqliteTable("diagnostic_authorization_codes", {
@@ -102,8 +105,30 @@ export const diagnosticAuthorizationCodes = sqliteTable("diagnostic_authorizatio
   clientId: text("client_id"),
   redirectUri: text("redirect_uri"),
   sessionId: text("session_id").notNull(),
-  createdAt: text("created_at").notNull()
+  createdAt: text("created_at").notNull(),
+  scope: text("scope")
 });
+
+export const scopeChallenges = sqliteTable("scope_challenges", {
+  id: text("id").primaryKey(),
+  identityId: text("identity_id"),
+  tokenSessionId: text("token_session_id"),
+  clientName: text("client_name"),
+  operation: text("operation").notNull(),
+  requiredScope: text("required_scope").notNull(),
+  challengedScope: text("challenged_scope").notNull(),
+  heldScope: text("held_scope").notNull(),
+  previouslyRequestedScope: text("previously_requested_scope"),
+  createdAt: text("created_at").notNull(),
+  reauthAttemptId: text("reauth_attempt_id"),
+  reauthSessionId: text("reauth_session_id"),
+  reauthRequestedScope: text("reauth_requested_scope"),
+  reauthAt: text("reauth_at"),
+  verdict: text("verdict"),
+  resolvedAt: text("resolved_at")
+});
+
+export type ScopeChallenge = typeof scopeChallenges.$inferSelect;
 
 export const cimdValidationResults = sqliteTable("cimd_validation_results", {
   id: text("id").primaryKey(),

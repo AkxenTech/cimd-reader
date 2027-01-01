@@ -15,6 +15,9 @@ import { getProtocolObservations } from "@/lib/mcp/observations";
 import { resolveClientCatalog, type ResolvedClient } from "@/lib/clients/resolver";
 import { sameDiagnosticRedirect } from "@/lib/oauth/redirect-uri";
 import { oauthIdentityId } from "@/lib/clients/identity";
+import { clientDisplayName } from "@/lib/clients/presentation";
+import { buildScopeFlows, getScopeChallenges } from "@/lib/oauth/scope-challenges";
+import { gradeInitialScope } from "@/lib/oauth/scopes";
 
 function parseBodyJson(value: string | null | undefined) {
   if (!value) return null;
@@ -111,7 +114,29 @@ export async function getClientDetail(id: string) {
   const { catalog, results, observations } = await clientCatalog();
   const entry = catalog.find(id);
   if (!entry || entry.client.isHidden) return null;
-  return { client: entry.client, ...observedSignalsForClient(entry, results, observations) };
+  const scopeFlows = buildScopeFlows(await getScopeChallenges(entry.identities.map(identity => identity.id)));
+  return { client: entry.client, ...observedSignalsForClient(entry, results, observations), scopeFlows };
+}
+
+export async function getScopeReport(limit = 100) {
+  const [{ catalog }, challenges, authorizations] = await Promise.all([
+    clientCatalog(),
+    getScopeChallenges(),
+    db.select().from(oauthAttempts).where(eq(oauthAttempts.path, "/authorize")).orderBy(desc(oauthAttempts.createdAt)).limit(limit)
+  ]);
+  const visible = new Set(catalog.entries.filter(entry => !entry.client.isHidden));
+  const clientFor = (entry: ResolvedClient | null | undefined, fallback: string | null) => entry && !entry.client.isHidden
+    ? { name: clientDisplayName({ ...entry.client, identities: entry.identities }), href: visible.has(entry) ? `/clients/${encodeURIComponent(entry.client.id)}` : null }
+    : { name: fallback ?? "Unidentified client", href: null };
+  const reauthorizations = new Set(challenges.map(row => row.reauthAttemptId).filter(Boolean));
+  const flows = buildScopeFlows(challenges).map(flow => ({
+    ...flow, client: clientFor(flow.identityId ? catalog.byIdentity.get(flow.identityId) : null, flow.clientName)
+  }));
+  const initialRequests = authorizations.filter(row => !reauthorizations.has(row.id)).map(row => ({
+    attemptId: row.id, sessionId: row.sessionId, createdAt: row.createdAt, clientId: row.clientId, scope: row.scope,
+    client: clientFor(catalog.forAttempt(row), row.clientName), ...gradeInitialScope(row.scope)
+  }));
+  return { flows, initialRequests };
 }
 
 function observedSignalsForClient(

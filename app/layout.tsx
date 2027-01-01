@@ -31,6 +31,9 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
               <Link className="rounded-md px-3 py-2 hover:bg-slate-100 hover:text-ink" href="/protocols">
                 Protocol versions
               </Link>
+              <Link className="rounded-md px-3 py-2 hover:bg-slate-100 hover:text-ink" href="/scopes">
+                Scopes
+              </Link>
               <Link className="rounded-md px-3 py-2 hover:bg-slate-100 hover:text-ink" href="/.well-known/oauth-authorization-server">
                 Metadata
               </Link>
