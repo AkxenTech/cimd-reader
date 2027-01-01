@@ -10,6 +10,7 @@ import { searchParamsToRecord } from "@/lib/oauth/parse";
 import { validateCimdDocument } from "@/lib/oauth/cimd-validator";
 import { eq } from "drizzle-orm";
 import { issueDiagnosticCode } from "@/lib/oauth/diagnostic-connection";
+import { answerScopeChallenges } from "@/lib/oauth/scope-challenges";
 
 export const runtime = "nodejs";
 
@@ -79,7 +80,11 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  const code = await issueDiagnosticCode({ issuer, clientId, redirectUri, sessionId });
+  // A request following an insufficient_scope challenge for this exact identity is
+  // graded as a step-up re-authorization; otherwise it is an initial request.
+  const scope = url.searchParams.get("scope");
+  await answerScopeChallenges({ issuer, clientId, attemptId, sessionId, requestedScope: scope });
+  const code = await issueDiagnosticCode({ issuer, clientId, redirectUri, sessionId, scope });
   if (redirectUri) {
     try {
       const callbackUrl = new URL(redirectUri);

@@ -7,8 +7,8 @@ import { mcpResourceUrl } from "@/lib/mcp/protocol";
 import { clientSignalFromPayload } from "@/lib/oauth/client-signal";
 import { getBaseUrl } from "@/lib/oauth/base-url";
 import { requestBodyToRecord } from "@/lib/oauth/parse";
-import { issueDiagnosticToken, sessionForDiagnosticCode } from "@/lib/oauth/diagnostic-connection";
-import { and, eq } from "drizzle-orm";
+import { authorizationForDiagnosticCode, issueDiagnosticToken } from "@/lib/oauth/diagnostic-connection";
+import { and, desc, eq } from "drizzle-orm";
 import { sameDiagnosticRedirect } from "@/lib/oauth/redirect-uri";
 
 export const runtime = "nodejs";
@@ -31,7 +31,8 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "invalid_target", error_description: "resource does not match this MCP server" }, { status: 400 });
   }
 
-  const exactCodeSession = await sessionForDiagnosticCode(code, { issuer, clientId, redirectUri });
+  const exactCode = await authorizationForDiagnosticCode(code, { issuer, clientId, redirectUri });
+  const exactCodeSession = exactCode?.sessionId ?? null;
   const suppliedAttempts = providedSessionId ? await db.select().from(oauthAttempts).where(and(
     eq(oauthAttempts.sessionId, providedSessionId), eq(oauthAttempts.path, "/authorize")
   )) : [];
@@ -67,12 +68,19 @@ export async function POST(request: NextRequest) {
     rawBodyJson: JSON.stringify(rawRecord)
   });
 
-  const accessToken = await issueDiagnosticToken({ issuer, clientId, sessionId });
+  // The grant follows the scope requested at /authorize: the exact code's scope, or
+  // for correlated legacy exchanges the latest matching authorization in the session.
+  const [sessionAuthorization] = exactCode || !correlatedSessionId ? [] : await db.select().from(oauthAttempts).where(and(
+    eq(oauthAttempts.sessionId, correlatedSessionId), eq(oauthAttempts.path, "/authorize")
+  )).orderBy(desc(oauthAttempts.createdAt)).limit(1);
+  const requestedScope = exactCode ? exactCode.scope : sessionAuthorization?.scope ?? null;
+  const { token: accessToken, grantedScope } = await issueDiagnosticToken({ issuer, clientId, sessionId, requestedScope });
+  // RFC 6749 section 5.1: the granted scope is always returned because it may differ from the request.
   return NextResponse.json({
     access_token: accessToken,
     token_type: "Bearer",
     expires_in: 3600,
-    scope: typeof rawRecord.scope === "string" ? rawRecord.scope : "cimd:read",
+    scope: grantedScope,
     session_id: sessionId
   });
 }

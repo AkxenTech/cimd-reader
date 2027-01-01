@@ -160,6 +160,27 @@ See the [modern versioning rules](https://modelcontextprotocol.io/specification/
 
 `npm run smoke:protocols` uses a temporary local database to verify negotiation, persistence, deduplication, ordering, and the history API.
 
+## Scope Step-Up
+
+Tests the [MCP 2026-07-28 scope rules](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization): the server advertises least privilege, and clients step up when a request needs more.
+
+- `cimd:read` is the minimal scope. The 401 `WWW-Authenticate` challenge and protected resource metadata `scopes_supported` name only `cimd:read`. Authorization server metadata lists every scope it can issue (`cimd:read cimd:stepup`).
+- `/token` grants the scopes requested at `/authorize` and always returns the granted `scope`. An absent scope, or one containing only unknown scopes, receives `cimd:read`. Tokens issued before migration `0007` hold `cimd:read`.
+- `cimd_stepup_probe` requires `cimd:read cimd:stepup`. Calling it with fewer scopes returns HTTP 403 with `Bearer error="insufficient_scope", scope="<missing scopes>", resource_metadata=..., error_description=...`. All missing scopes are named in one challenge, and scopes the token already holds are omitted, so a client must track its own previously requested set.
+- The next `/authorize` request from the same exact `(issuer, client_id)` within 30 minutes is graded against the union rule: `union`, `union_with_extras`, `dropped_previous_scope`, `missing_challenged_scope`, or `no_scope_requested`. A later successful call of the operation marks the episode resolved. More than two repeats with an already-challenged token, or more than three re-authorizations, are flagged.
+- Initial authorization requests are graded separately: `least_privilege`, `scope_omitted`, `over_requested`, or `unknown_scopes`.
+- `/scopes` shows the server's least-privilege profile, step-up flows, and initial requests. `/api/scopes` returns the same data. Client detail pages show their own step-up flows. Clients that re-register through DCR before stepping up receive a new identity and cannot be correlated.
+
+Validate locally before deploying:
+
+```bash
+npm run test:scopes          # isolated regression on a temporary database
+npm run db:migrate && npm run dev
+npm run simulate:stepup      # in another terminal: six simulated clients over HTTP against localhost
+```
+
+The simulator refuses non-local servers unless `--allow-remote` is passed. To test a real client, connect it to `http://localhost:3000/mcp` and ask it to call `cimd_stepup_probe`, then review `/scopes`.
+
 ## SSRF Protections
 
 The CIMD metadata fetcher:
@@ -183,7 +204,7 @@ Coverage includes required fields and malformed JSON, exact client ID matching, 
 
 The validator targets this diagnostic server's public/native authorization-code profile (`token_endpoint_auth_method: none`), not every possible OAuth grant or confidential-client authentication method. Metadata fetching follows the [CIMD discovery requirements](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-client-id-metadata-document-02#section-5). Invalid CIMD evidence is logged and shown as a failed check while the diagnostic authorization flow continues. A visible card is not proof of a successful CIMD validation.
 
-`npm run test:identity` covers identity separation, opaque DCR IDs, legacy registrations, concurrent code correlation, consistent card/detail/session attribution, and token-linked protocol history. `npm run verify:local` runs migration, build, MCP smoke tests, protocol smoke tests, and the regression suites. GitHub Actions runs the same checks using temporary databases on pushes and pull requests.
+`npm run test:identity` covers identity separation, opaque DCR IDs, legacy registrations, concurrent code correlation, consistent card/detail/session attribution, and token-linked protocol history. `npm run verify:local` runs migration, build, MCP smoke tests, protocol smoke tests, and the regression suites, including `test:scopes`. GitHub Actions runs the same checks using temporary databases on pushes and pull requests.
 
 After `npm run build`, `npm run test:dashboard` checks a production-shaped history with legacy DCR registrations, known metadata endpoints, custom clients, and failed or unidentified observations. It starts the production server on a temporary local port and verifies the rendered cards and detail pages as well as exact identity preservation and one-time migration behavior. It also runs in `verify:local` and CI.
 

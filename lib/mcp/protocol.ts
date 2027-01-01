@@ -2,15 +2,30 @@ import { getClientsWithLatestSignals, getSessions } from "@/lib/db/queries";
 import { db } from "@/lib/db";
 import { oauthAttempts } from "@/lib/db/schema";
 import { GITHUB_HANDLE, GITHUB_URL } from "@/lib/site";
+import { authorizationServerMetadata } from "@/lib/oauth/base-url";
 import { clientSignalFromUserAgent } from "@/lib/oauth/client-signal";
 import { recordProtocolObservation } from "@/lib/mcp/observations";
 import { diagnosticConnection } from "@/lib/oauth/diagnostic-connection";
+import { buildScopeFlows, getScopeChallenges, recordScopeChallenge, resolveScopeChallenges } from "@/lib/oauth/scope-challenges";
+import {
+  BASELINE_SCOPES,
+  SCOPE_STEPUP,
+  STEPUP_TOOL,
+  formatScope,
+  heldScopes,
+  missingScopes,
+  operationForRequest,
+  parseScope,
+  requiredScopesForRequest
+} from "@/lib/oauth/scopes";
 
 export const MCP_PROTOCOL_VERSION = "2026-07-28";
 export const MCP_COMPAT_PROTOCOL_VERSION = "2025-11-25";
 export const MCP_LEGACY_PROTOCOL_VERSIONS = [MCP_COMPAT_PROTOCOL_VERSION, "2025-06-18", "2025-03-26"] as const;
 export const MCP_SUPPORTED_PROTOCOL_VERSIONS = [MCP_PROTOCOL_VERSION, ...MCP_LEGACY_PROTOCOL_VERSIONS] as const;
-export const MCP_SCOPE = "cimd:read";
+export const MCP_SCOPE = BASELINE_SCOPES.join(" ");
+/** JSON-RPC body code sent with HTTP 403 insufficient_scope; the WWW-Authenticate header is normative. */
+export const MCP_INSUFFICIENT_SCOPE_ERROR = -32003;
 export const MCP_ACCESS_TOKEN = "test-access-token";
 const MCP_LEGACY_SESSION_ID = "cimd-reader-legacy-session";
 
@@ -59,6 +74,12 @@ const tools = [
     title: "List Validation Sessions",
     description: "List recent OAuth validation sessions captured by the dashboard.",
     inputSchema: { type: "object", additionalProperties: false }
+  },
+  {
+    name: STEPUP_TOOL,
+    title: "Step-Up Authorization Probe",
+    description: `Tests OAuth step-up authorization. Requires the ${SCOPE_STEPUP} scope in addition to cimd:read; without it the server responds with HTTP 403 insufficient_scope. Returns the scopes held by the current token and how this client handled step-up.`,
+    inputSchema: { type: "object", additionalProperties: false }
   }
 ];
 
@@ -87,7 +108,8 @@ export function protectedResourceMetadata(baseUrl: string) {
   return {
     resource: mcpResourceUrl(baseUrl),
     authorization_servers: [baseUrl],
-    scopes_supported: [MCP_SCOPE],
+    // Least privilege: only the minimal scope set; further scopes come from step-up challenges.
+    scopes_supported: [...BASELINE_SCOPES],
     bearer_methods_supported: ["header"],
     resource_documentation: baseUrl
   };
@@ -113,10 +135,36 @@ export function unauthorizedResponse(baseUrl: string, error?: string) {
   });
 }
 
-export async function hasValidBearerToken(request: Request) {
+export type BearerAuthorization = {
+  held: string[];
+  connection: Awaited<ReturnType<typeof diagnosticConnection>>;
+};
+
+export async function bearerAuthorization(request: Request): Promise<BearerAuthorization | null> {
   const header = request.headers.get("authorization") ?? "";
   const [scheme, token] = header.split(/\s+/, 2);
-  return scheme?.toLowerCase() === "bearer" && (token === MCP_ACCESS_TOKEN || Boolean(await diagnosticConnection(request)));
+  if (scheme?.toLowerCase() !== "bearer" || !token) return null;
+  // The shared legacy token holds only the baseline scope and is never linked to an identity.
+  if (token === MCP_ACCESS_TOKEN) return { held: [...BASELINE_SCOPES], connection: null };
+  const connection = await diagnosticConnection(request);
+  return connection ? { held: heldScopes(connection.grantedScope), connection } : null;
+}
+
+export async function hasValidBearerToken(request: Request) {
+  return Boolean(await bearerAuthorization(request));
+}
+
+// RFC 6750 section 3.1 and MCP authorization "Runtime Insufficient Scope Errors".
+export function insufficientScopeResponse(baseUrl: string, id: JsonRpcId | undefined, challenged: readonly string[], operation: string) {
+  const description = `The ${operation} operation requires scope ${formatScope(challenged)}`;
+  return Response.json(jsonRpcError(id, MCP_INSUFFICIENT_SCOPE_ERROR, "Insufficient scope", {
+    requiredScope: formatScope(challenged)
+  }), {
+    status: 403,
+    headers: {
+      "WWW-Authenticate": `Bearer error="insufficient_scope", scope="${formatScope(challenged)}", resource_metadata="${protectedResourceMetadataUrl(baseUrl)}", error_description="${description}"`
+    }
+  });
 }
 
 function jsonRpcError(id: JsonRpcId | undefined, code: number, message: string, data?: unknown) {
@@ -314,7 +362,8 @@ async function handleToolCall(
   id: JsonRpcId,
   baseUrl: string,
   params: Record<string, unknown> | undefined,
-  protocolVersion: SupportedProtocolVersion
+  protocolVersion: SupportedProtocolVersion,
+  auth: BearerAuthorization
 ) {
   const name = normalizeToolName(typeof params?.name === "string" ? params.name : "");
 
@@ -340,6 +389,30 @@ async function handleToolCall(
   if (name === "cimd_sessions_list") {
     const sessions = await getSessions();
     return toolResult(id, protocolVersion, [{ type: "text", text: JSON.stringify(sessions, null, 2) }], { sessions });
+  }
+
+  if (name === STEPUP_TOOL) {
+    const identityId = auth.connection?.identityId ?? null;
+    const flows = identityId ? buildScopeFlows(await getScopeChallenges([identityId])) : [];
+    const flow = flows.find(row => row.operation === `tools/call:${STEPUP_TOOL}`) ?? null;
+    const structuredContent = {
+      stepUpSucceeded: true,
+      heldScopes: auth.held,
+      requestedScope: parseScope(auth.connection?.requestedScope),
+      identityLinked: Boolean(identityId),
+      stepUp: flow ? {
+        challengeCount: flow.challengeCount,
+        reauthorizationCount: flow.reauthorizationCount,
+        verdicts: [...new Set(flow.challenges.map(row => row.verdict).filter(Boolean))],
+        findings: flow.findings
+      } : null,
+      dashboard: `${baseUrl}/scopes`
+    };
+    const summary = flow?.findings.length
+      ? `Step-up succeeded, with findings: ${flow.findings.join(" ")}`
+      : flow ? "Step-up succeeded: the client re-authorized with the union of its previous and challenged scopes."
+      : "This token already held cimd:stepup, so no step-up challenge was needed.";
+    return toolResult(id, protocolVersion, [{ type: "text", text: `${summary}\n${JSON.stringify(structuredContent, null, 2)}` }], structuredContent);
   }
 
   return errorJson(id, -32602, `Unknown tool '${name}'`, 200);
@@ -373,14 +446,36 @@ async function recordMcpInitialize(httpRequest: Request, request: JsonRpcRequest
   });
 }
 
-export async function handleMcpRequest(httpRequest: Request, body: JsonRpcRequest, baseUrl: string) {
-  const response = await dispatchMcpRequest(httpRequest, body, baseUrl);
-  const connection = await diagnosticConnection(httpRequest);
-  await recordProtocolObservation(httpRequest, body, response, MCP_SUPPORTED_PROTOCOL_VERSIONS, connection?.identityId ?? null);
+export async function handleMcpRequest(httpRequest: Request, body: JsonRpcRequest, baseUrl: string, authorization?: BearerAuthorization) {
+  const auth = authorization ?? await bearerAuthorization(httpRequest);
+  if (!auth) return unauthorizedResponse(baseUrl);
+  const response = await dispatchMcpRequest(httpRequest, body, baseUrl, auth);
+  const identityId = auth.connection?.identityId ?? null;
+  await recordProtocolObservation(httpRequest, body, response, MCP_SUPPORTED_PROTOCOL_VERSIONS, identityId);
+  if (response.ok && typeof body?.method === "string" && body.id !== undefined) {
+    const toolName = scopedToolName(body);
+    if (requiredScopesForRequest(body.method, toolName).length) {
+      const payload = await response.clone().json().catch(() => null) as { error?: unknown } | null;
+      if (payload && payload.error === undefined) {
+        await resolveScopeChallenges({ identityId, tokenSessionId: auth.connection?.sessionId ?? null, operation: operationForRequest(body.method, toolName) });
+      }
+    }
+  }
   return response;
 }
 
-async function dispatchMcpRequest(httpRequest: Request, body: JsonRpcRequest, baseUrl: string) {
+function scopedToolName(body: JsonRpcRequest) {
+  return body.method === "tools/call" && typeof body.params?.name === "string" ? normalizeToolName(body.params.name) : null;
+}
+
+function reportedClientName(httpRequest: Request, body: JsonRpcRequest) {
+  const meta = getRequestMeta(body)?.["io.modelcontextprotocol/clientInfo"] as ClientInfo | undefined;
+  const info = body.method === "initialize" ? getClientInfo(body) : meta;
+  return typeof info?.name === "string" && info.name.trim()
+    ? info.name.trim() : clientSignalFromUserAgent(httpRequest.headers.get("user-agent")).clientName;
+}
+
+async function dispatchMcpRequest(httpRequest: Request, body: JsonRpcRequest, baseUrl: string, auth: BearerAuthorization) {
   if (!body || Array.isArray(body) || body.jsonrpc !== "2.0" || typeof body.method !== "string") {
     return errorJson(body?.id, -32600, "Invalid JSON-RPC request", 400);
   }
@@ -400,6 +495,23 @@ async function dispatchMcpRequest(httpRequest: Request, body: JsonRpcRequest, ba
   }
 
   const protocolVersion = negotiatedProtocolVersion(httpRequest, body);
+
+  // Scope is checked per operation after protocol validation. All missing scopes are
+  // challenged at once; scopes the token already holds are not repeated.
+  const toolName = scopedToolName(body);
+  const required = requiredScopesForRequest(body.method, toolName);
+  const challenged = missingScopes(required, auth.held);
+  if (challenged.length) {
+    const operation = operationForRequest(body.method, toolName);
+    await recordScopeChallenge({
+      identityId: auth.connection?.identityId ?? null,
+      tokenSessionId: auth.connection?.sessionId ?? null,
+      clientName: reportedClientName(httpRequest, body),
+      operation, required, challenged, held: auth.held,
+      previouslyRequestedScope: auth.connection?.requestedScope ?? null
+    });
+    return insufficientScopeResponse(baseUrl, body.id, challenged, operation);
+  }
 
   if (body.method === "server/discover") {
     return resultJson(body.id, {
@@ -437,10 +549,31 @@ async function dispatchMcpRequest(httpRequest: Request, body: JsonRpcRequest, ba
   }
 
   if (body.method === "tools/call") {
-    return handleToolCall(body.id, baseUrl, body.params, protocolVersion);
+    return handleToolCall(body.id, baseUrl, body.params, protocolVersion, auth);
   }
 
   // This is an RPC error on a live connection. HTTP 404 tells legacy MCP
   // clients that their session expired and forces them to initialize again.
   return errorJson(body.id, -32601, `Method not found: ${body.method}`, 200);
+}
+
+/** What this server advertises and enforces, for the least-privilege self-check. */
+export function scopeServerProfile() {
+  const challengeScope = parseScope(MCP_SCOPE);
+  const protectedResourceScopes = protectedResourceMetadata("").scopes_supported;
+  const authorizationServerScopes = authorizationServerMetadata("").scopes_supported;
+  const operations = [
+    { operation: "initialize / server/discover", requiredScopes: [] as string[] },
+    { operation: "tools/list", requiredScopes: requiredScopesForRequest("tools/list", null) },
+    ...tools.map(tool => ({ operation: `tools/call:${tool.name}`, requiredScopes: requiredScopesForRequest("tools/call", tool.name) }))
+  ];
+  const baseline: readonly string[] = BASELINE_SCOPES;
+  return {
+    challengeScope,
+    protectedResourceScopes,
+    authorizationServerScopes,
+    operations,
+    leastPrivilege: challengeScope.length === baseline.length && challengeScope.every(scope => baseline.includes(scope))
+      && protectedResourceScopes.length === baseline.length && protectedResourceScopes.every(scope => baseline.includes(scope))
+  };
 }

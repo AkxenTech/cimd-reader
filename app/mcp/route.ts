@@ -2,8 +2,8 @@ import { NextRequest } from "next/server";
 
 import { getBaseUrl } from "@/lib/oauth/base-url";
 import {
+  bearerAuthorization,
   handleMcpRequest,
-  hasValidBearerToken,
   isAllowedOrigin,
   unauthorizedResponse
 } from "@/lib/mcp/protocol";
@@ -42,7 +42,8 @@ export async function POST(request: NextRequest) {
     return Response.json({ error: "invalid_origin" }, { status: 403 });
   }
 
-  if (!await hasValidBearerToken(request)) {
+  const authorization = await bearerAuthorization(request);
+  if (!authorization) {
     return unauthorizedResponse(baseUrl);
   }
 
@@ -53,5 +54,5 @@ export async function POST(request: NextRequest) {
     return Response.json({ jsonrpc: "2.0", error: { code: -32700, message: "Parse error" } }, { status: 400 });
   }
 
-  return handleMcpRequest(request, body as never, baseUrl);
+  return handleMcpRequest(request, body as never, baseUrl, authorization);
 }

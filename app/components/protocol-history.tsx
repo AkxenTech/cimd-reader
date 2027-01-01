@@ -12,6 +12,7 @@ const outcomes: Record<string, string> = {
 const requestOutcomes: Record<string, string> = {
   unsupported_method: "Unsupported method",
   invalid_params: "Invalid method parameters",
+  insufficient_scope: "Insufficient scope (step-up challenge)",
   failed: "Request failed",
   succeeded: "Request succeeded"
 };

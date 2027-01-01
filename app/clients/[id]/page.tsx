@@ -4,6 +4,7 @@ import { notFound } from "next/navigation";
 import { getClientDetail } from "@/lib/db/queries";
 import { hostedClientPlatformFromSignal } from "@/lib/oauth/client-platform";
 import { ProtocolHistory, ProtocolHistoryNote } from "@/app/components/protocol-history";
+import { ScopeFlowNote, ScopeFlows } from "@/app/components/scope-flows";
 import { clientDisplayName } from "@/lib/clients/presentation";
 
 export const dynamic = "force-dynamic";
@@ -142,6 +143,12 @@ export default async function ClientDetailPage({ params }: { params: Promise<{ i
           </p>
         ) : null}
         <ProtocolHistory observations={detail.protocolHistory} />
+      </section>
+
+      <section className="mt-5 rounded-lg border border-line bg-white p-6 shadow-sm">
+        <h2 className="text-lg font-semibold">Scope step-up</h2>
+        <ScopeFlowNote />
+        <ScopeFlows flows={detail.scopeFlows} />
       </section>
 
       <section className="mt-5 grid gap-5 lg:grid-cols-[1fr_1fr]">

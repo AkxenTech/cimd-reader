@@ -16,8 +16,10 @@
     "test:cimd": "tsx scripts/regression-cimd.ts",
     "test:identity": "tsx scripts/regression-identity.ts",
     "test:dashboard": "tsx scripts/regression-dashboard.ts",
+    "test:scopes": "tsx scripts/regression-scopes.ts",
+    "simulate:stepup": "tsx scripts/simulate-stepup.ts",
     "clients:manage": "tsx scripts/manage-clients.ts",
-    "verify:local": "npm run db:migrate && npm run build && npm run smoke:mcp && npm run smoke:protocols && npm run test:cimd && npm run test:identity && npm run test:dashboard"
+    "verify:local": "npm run db:migrate && npm run build && npm run smoke:mcp && npm run smoke:protocols && npm run test:cimd && npm run test:identity && npm run test:scopes && npm run test:dashboard"
   },
   "dependencies": {
     "@libsql/client": "^0.15.15",
